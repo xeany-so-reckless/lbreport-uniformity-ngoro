@@ -1,0 +1,54 @@
+<?php
+
+namespace App\Http\Controllers\LbReport;
+
+use App\Http\Controllers\Controller;
+use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\View\View;
+use App\Models\User;
+
+class AuthController extends Controller
+{
+    public function showLogin(): View
+    {
+        return view('lb-report.auth.login');
+    }
+
+    public function login(Request $request): RedirectResponse
+    {
+        $credentials = $request->validate([
+            'employee_code' => ['required', 'string'],
+            'password'      => ['required', 'string'],
+        ]);
+        $credentials['employee_code'] = strtoupper(trim($credentials['employee_code']));
+
+        if (! Auth::guard('tally')->attempt($credentials)) {
+            return back()
+                ->withErrors(['employee_code' => 'ID atau Password salah!'])
+                ->onlyInput('employee_code');
+        }
+        /** @var User|null $user*/
+        if (! Auth::guard('tally')->user()->hasAnyRole(['supervisor'])) {
+            Auth::guard('tally')->logout();
+
+            return back()
+                ->withErrors(['employee_code' => 'Akun ini tidak memiliki akses.'])
+                ->onlyInput('employee_code');
+        }
+
+        $request->session()->regenerate();
+
+        return redirect()->intended(route('lbreport.workspace'));
+    }
+
+    public function logout(Request $request): RedirectResponse
+    {
+        Auth::guard('tally')->logout();
+        $request->session()->invalidate();
+        $request->session()->regenerateToken();
+
+        return redirect()->route('lbreport.login');
+    }
+}
