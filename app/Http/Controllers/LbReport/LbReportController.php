@@ -8,6 +8,7 @@ use App\Models\LbPenerimaan;
 use App\Models\UniformityRit;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\View\View;
 
 class LbReportController extends Controller
@@ -179,24 +180,7 @@ class LbReportController extends Controller
 
     public function storeSebelum(Request $request): JsonResponse
     {
-        $data = $request->validate([
-            'tanggal'        => ['required', 'date'],
-            'no_po'          => ['required', 'string', 'max:50'],
-            'no_rit'         => ['required', 'string', 'max:50'],
-            'area'           => ['required', 'string', 'max:20'],
-            'farm'           => ['required', 'string'],
-            'size'           => ['required', 'string'],
-            'jam_kedatangan' => ['required'],
-            'ekspedisi'      => ['nullable', 'string'],
-            'no_polisi'      => ['nullable', 'string'],
-            'kg_dta'         => ['required', 'numeric', 'min:0'],
-            'ekor_dta'       => ['required', 'integer', 'min:0'],
-            'no_dta'         => ['nullable', 'string'],
-            'no_sppa'        => ['nullable', 'string'],
-        ]);
-
-        $data['no_po'] = self::formatPo($data['no_po']);
-        $data['no_rit'] = self::formatRit($data['no_rit']);
+        $data = $this->validasiSebelum($request);
 
         if (! preg_match('/^RIT-\d+$/', $data['no_rit'])) {
             return response()->json(['message' => 'Nomor Rit tidak valid. Isi angka atau format RIT-01.'], 422);
@@ -208,24 +192,132 @@ class LbReportController extends Controller
             ], 422);
         }
 
-        foreach (['farm', 'size', 'ekspedisi', 'no_polisi', 'no_dta', 'no_sppa'] as $kolom) {
-            if (isset($data[$kolom])) {
-                $data[$kolom] = strtoupper(trim($data[$kolom]));
-            }
-        }
-
         LbPenerimaan::create($data + ['status' => 'Proses Bongkar']);
 
         return response()->json(['status' => 'success', 'message' => "Data tersimpan: PO {$data['no_po']} {$data['no_rit']}"]);
     }
 
+    /** Data mentah Sebelum Bongkar untuk diisi ke form edit. */
+    public function showSebelum(LbPenerimaan $penerimaan): JsonResponse
+    {
+        return response()->json([
+            'id'             => $penerimaan->id,
+            'tanggal'        => $penerimaan->tanggal->format('Y-m-d'),
+            'no_po'          => $penerimaan->no_po,
+            'no_rit'         => $penerimaan->no_rit,
+            'area'           => $penerimaan->area,
+            'farm'           => $penerimaan->farm,
+            'size'           => $penerimaan->size,
+            'jam_kedatangan' => substr((string) $penerimaan->jam_kedatangan, 0, 5),
+            'ekspedisi'      => $penerimaan->ekspedisi,
+            'no_polisi'      => $penerimaan->no_polisi,
+            'kg_dta'         => (float) $penerimaan->kg_dta,
+            'ekor_dta'       => (int) $penerimaan->ekor_dta,
+        ]);
+    }
+
+    public function updateSebelum(Request $request, LbPenerimaan $penerimaan): JsonResponse
+    {
+        $data = $this->validasiSebelum($request);
+
+        if (! preg_match('/^RIT-\d+$/', $data['no_rit'])) {
+            return response()->json(['message' => 'Nomor Rit tidak valid. Isi angka atau format RIT-01.'], 422);
+        }
+
+        $duplikat = $this->cariPenerimaan($data['tanggal'], $data['no_rit'], $data['no_po'])
+            ->where('id', '!=', $penerimaan->id)
+            ->exists();
+
+        if ($duplikat) {
+            return response()->json([
+                'message' => "{$data['no_rit']} sudah terdaftar pada PO {$data['no_po']} tanggal {$data['tanggal']}!",
+            ], 422);
+        }
+
+        // Kunci lama dipakai untuk mencari Hanging dan Uniformity milik rit ini
+        $tglLama = $penerimaan->tanggal->format('Y-m-d');
+        $poLama = $penerimaan->no_po;
+        $ritLama = $penerimaan->no_rit;
+
+        $kunciBerubah = $tglLama !== date('Y-m-d', strtotime($data['tanggal']))
+            || $poLama !== $data['no_po']
+            || $ritLama !== $data['no_rit'];
+
+        $hangingLama = fn () => $this->cariHanging($tglLama, $ritLama)->where('no_po', $poLama);
+        $uniformityLama = fn () => UniformityRit::whereDate('tanggal', $tglLama)
+            ->where('no_po', $poLama)->where('no_rit', $ritLama);
+
+        if ($kunciBerubah) {
+            // Jangan sampai dua data Hanging/Uniformity bertumpuk di rit yang sama
+            $hangingBentrok = $hangingLama()->exists()
+                && $this->cariHanging($data['tanggal'], $data['no_rit'])->where('no_po', $data['no_po'])->exists();
+            $uniformityBentrok = $uniformityLama()->exists()
+                && UniformityRit::whereDate('tanggal', $data['tanggal'])
+                    ->where('no_po', $data['no_po'])->where('no_rit', $data['no_rit'])->exists();
+
+            if ($hangingBentrok || $uniformityBentrok) {
+                $jenis = $hangingBentrok ? 'Hanging' : 'Uniformity';
+
+                return response()->json([
+                    'message' => "Tidak bisa dipindah: sudah ada data {$jenis} untuk PO {$data['no_po']} {$data['no_rit']} tanggal {$data['tanggal']}.",
+                ], 422);
+            }
+        }
+
+        DB::transaction(function () use ($penerimaan, $data, $kunciBerubah, $hangingLama, $uniformityLama) {
+            $penerimaan->fill($data);
+
+            if ($penerimaan->status !== 'Proses Bongkar') {
+                $penerimaan->susut_percent = $data['kg_dta'] > 0
+                    ? round(($data['kg_dta'] - $penerimaan->kg_netto) / $data['kg_dta'] * 100, 2)
+                    : 0;
+            }
+
+            $penerimaan->save();
+
+            // Total SJ dan status Hanging mengikuti Ekor DTA
+            foreach ($hangingLama()->get() as $h) {
+                LbHanging::whereKey($h->getKey())->update([
+                    'tanggal_penerimaan' => $data['tanggal'],
+                    'no_po'              => $data['no_po'],
+                    'no_rit'             => $data['no_rit'],
+                    'total_sj'           => $data['ekor_dta'],
+                    'status'             => $h->total_diterima >= $data['ekor_dta'] ? 'OVER/PAS' : 'KURANG',
+                ]);
+            }
+
+            if ($kunciBerubah) {
+                $uniformityLama()->update([
+                    'tanggal' => $data['tanggal'],
+                    'no_po'   => $data['no_po'],
+                    'no_rit'  => $data['no_rit'],
+                ]);
+            }
+        });
+
+        return response()->json(['status' => 'success', 'message' => "Data diperbarui: PO {$data['no_po']} {$data['no_rit']}"]);
+    }
+
+    /** Daftar rit menurut No PO, atau menurut tanggal jika PO kosong. */
     public function daftarRitByPo(Request $request): JsonResponse
     {
-        $rows = LbPenerimaan::where('no_po', self::formatPo($request->query('no_po')))->orderByDesc('id')->get();
+        $po = self::formatPo($request->query('no_po'));
+        $tanggal = $request->query('tanggal');
+
+        if ($po === '' && ! $tanggal) {
+            return response()->json(['list' => []]);
+        }
+
+        $rows = LbPenerimaan::query()
+            ->when($po !== '', fn ($q) => $q->where('no_po', $po), fn ($q) => $q->whereDate('tanggal', $tanggal))
+            ->orderByDesc('id')
+            ->get();
 
         return response()->json([
             'list' => $rows->map(fn (LbPenerimaan $r) => [
+                'id'      => $r->id,
                 'tanggal' => $r->tanggal->format('Y-m-d'),
+                'noPo'    => $r->no_po,
                 'noRit'   => $r->no_rit,
                 'farm'    => $r->farm ?: '-',
                 'status'  => $r->status ?: '-',
@@ -248,9 +340,28 @@ class LbReportController extends Controller
             return response()->json(['message' => 'Rit ada di beberapa PO. Isi No PO dulu.'], 422);
         }
 
+        $h = $rows->first();
+        $p = $this->cariPenerimaan(
+            $request->query('tanggal'),
+            self::formatRit($request->query('no_rit')),
+            $h->no_po
+        )->first();
+
+        // Rit yang sudah ditimbang: kirim data lamanya supaya form terisi (mode edit)
+        $timbang = $p && $p->status !== 'Proses Bongkar' ? [
+            'kg_netto'       => (float) $p->kg_netto,
+            'kg_basah'       => (float) $p->kg_basah,
+            'ayam_mati'      => (int) $p->ayam_mati,
+            'kg_rphu'        => (float) $p->kg_rphu,
+            'ekor_undersize' => (int) $p->ekor_undersize,
+            'no_sppa'        => $p->no_sppa,
+            'keterangan'     => $p->keterangan,
+        ] : null;
+
         return response()->json([
-            'ekorNetto' => $rows->first()->total_diterima,
-            'noPo'      => $rows->first()->no_po,
+            'ekorNetto' => $h->total_diterima,
+            'noPo'      => $h->no_po,
+            'timbang'   => $timbang,
         ]);
     }
 
@@ -417,9 +528,65 @@ class LbReportController extends Controller
             ]
         );
 
+        $this->sinkronTimbang($hanging);
+
         return response()->json([
             'status'  => $hanging->wasRecentlyCreated ? 'SUCCESS_INSERT' : 'SUCCESS_UPDATE',
             'message' => 'Data Hanging berhasil disimpan!',
+        ]);
+    }
+
+    private function validasiSebelum(Request $request): array
+    {
+        $data = $request->validate([
+            'tanggal'        => ['required', 'date'],
+            'no_po'          => ['required', 'string', 'max:50'],
+            'no_rit'         => ['required', 'string', 'max:50'],
+            'area'           => ['required', 'string', 'max:20'],
+            'farm'           => ['required', 'string'],
+            'size'           => ['required', 'string'],
+            'jam_kedatangan' => ['required'],
+            'ekspedisi'      => ['nullable', 'string'],
+            'no_polisi'      => ['nullable', 'string'],
+            'kg_dta'         => ['required', 'numeric', 'min:0'],
+            'ekor_dta'       => ['required', 'integer', 'min:0'],
+            'no_dta'         => ['nullable', 'string'],
+            'no_sppa'        => ['nullable', 'string'],
+        ]);
+
+        $data['no_po'] = self::formatPo($data['no_po']);
+        $data['no_rit'] = self::formatRit($data['no_rit']);
+
+        foreach (['farm', 'size', 'ekspedisi', 'no_polisi', 'no_dta', 'no_sppa'] as $kolom) {
+            if (isset($data[$kolom])) {
+                $data[$kolom] = strtoupper(trim($data[$kolom]));
+            }
+        }
+
+        return $data;
+    }
+
+    /** Hanging diubah setelah timbang: Ekor Netto, Undersize (Kg) dan berat reject ikut diperbarui. */
+    private function sinkronTimbang(LbHanging $h): void
+    {
+        $p = $this->cariPenerimaan(
+            date('Y-m-d', strtotime((string) $h->tanggal_penerimaan)),
+            $h->no_rit,
+            $h->no_po
+        )->first();
+
+        if (! $p || $p->status === 'Proses Bongkar') {
+            return;
+        }
+
+        $ekor = (int) $h->total_diterima;
+        $abw = $ekor > 0 ? $p->kg_netto / $ekor : 0;
+        $kgUndersize = round($p->ekor_undersize * $abw, 2);
+
+        $p->update([
+            'ekor_netto'   => $ekor,
+            'kg_undersize' => $kgUndersize,
+            'berat_reject' => $kgUndersize + $p->ayam_mati * $abw,
         ]);
     }
 

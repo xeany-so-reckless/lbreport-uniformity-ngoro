@@ -93,6 +93,8 @@
   @if ($canSebelum)
   <div id="tabsec-sebelum" class="bg-white p-5 md:p-6 rounded-xl shadow-sm border">
     <h2 class="text-lg font-bold text-blue-600 border-b pb-3 mb-5"><i class="fas fa-truck mr-2"></i>Data Logistik Awal (DTA)</h2>
+    <div id="infoEditSebelum" class="hidden mb-4 bg-amber-50 border border-amber-200 text-amber-700 rounded-xl px-4 py-2 text-xs font-bold"></div>
+
     <form id="formSebelum" onsubmit="submitSebelum(this); return false;" class="auto-enter">
       <div class="grid grid-cols-1 md:grid-cols-2 gap-4 md:gap-5 mb-6">
         <div><label class="block text-xs font-bold text-gray-500 mb-1.5">Tanggal</label><input type="date" name="tanggal" class="w-full border rounded-xl p-3 focus:ring-2 focus:ring-blue-200 outline-none" required></div>
@@ -117,7 +119,18 @@
         <div><label class="block text-xs font-bold text-gray-500 mb-1.5">Ekor DTA</label><input type="number" name="ekor_dta" placeholder="0" class="w-full border rounded-xl p-3 focus:ring-2 focus:ring-blue-200 outline-none" required></div>
       </div>
       <button type="submit" id="btnSimpanSebelum" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3.5 rounded-xl transition uppercase tracking-wide text-base shadow-md">Simpan Data Awal</button>
+      <button type="button" id="btnBatalEditSebelum" onclick="batalEditSebelum()" class="hidden w-full mt-2 bg-gray-200 hover:bg-gray-300 text-gray-700 font-bold py-3 rounded-xl transition uppercase tracking-wide text-sm">Batal Edit</button>
     </form>
+
+    <div class="mt-6 bg-gray-50 p-4 rounded-xl border">
+      <label class="block text-xs font-bold text-gray-500 mb-2"><i class="fas fa-pen mr-1"></i> EDIT DATA SEBELUM BONGKAR</label>
+      <div class="flex flex-col sm:flex-row gap-2">
+        <input type="date" id="filter_tanggal_sebelum" onchange="muatDaftarSebelum()" class="border rounded-xl p-3 focus:ring-2 focus:ring-blue-200 outline-none sm:w-1/3 text-gray-600">
+        <input type="text" id="filter_po_sebelum" list="daftarPO" autocomplete="off" placeholder="Atau cari No PO (semua tanggal)" class="flex-1 border rounded-xl p-3 uppercase focus:ring-2 focus:ring-blue-200 outline-none" onkeydown="if(event.key==='Enter') muatDaftarSebelum()">
+        <button type="button" onclick="muatDaftarSebelum()" class="bg-blue-500 hover:bg-blue-600 text-white px-5 py-3 rounded-xl font-bold transition shadow-sm whitespace-nowrap"><i class="fas fa-list"></i> Tampilkan</button>
+      </div>
+      <div id="listSebelum" class="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-72 overflow-y-auto"></div>
+    </div>
   </div>
   @endif
 
@@ -446,6 +459,8 @@
     const today = tanggalLokal();
     const tglSebelum = document.querySelector('#formSebelum [name="tanggal"]');
     if (tglSebelum) tglSebelum.value = today;
+    const tglFilter = document.getElementById('filter_tanggal_sebelum');
+    if (tglFilter) { tglFilter.value = today; muatDaftarSebelum(); }
     const tglSearch = document.getElementById('search_tanggal');
     if (tglSearch) tglSearch.value = today;
 
@@ -473,23 +488,108 @@
 
   {{-- ============ SECTION: SEBELUM BONGKAR ============ --}}
   @if ($canSebelum)
+  let editSebelum = null; // data lama rit yang sedang diedit
+
+  function labelTombolSebelum() {
+    return editSebelum ? "Simpan Perubahan" : "Simpan Data Awal";
+  }
+
+  async function muatDaftarSebelum() {
+    const po = document.getElementById('filter_po_sebelum').value.trim().toUpperCase();
+    const tanggal = document.getElementById('filter_tanggal_sebelum').value;
+    const divList = document.getElementById('listSebelum');
+    divList.innerHTML = `<span class="text-blue-500 font-bold text-xs"><i class="fas fa-spinner fa-spin mr-1"></i> Memuat...</span>`;
+
+    try {
+      const res = await apiFetch(`{{ route('lbreport.daftar-rit-po') }}?no_po=${encodeURIComponent(po)}&tanggal=${encodeURIComponent(tanggal)}`);
+      if (res.list.length === 0) { divList.innerHTML = `<span class="text-gray-500 text-xs">Belum ada data.</span>`; return; }
+      divList.innerHTML = res.list.map(r => `
+        <div class="bg-white border p-2.5 rounded-lg flex justify-between items-center gap-2">
+          <div class="min-w-0">
+            <p class="font-bold text-blue-700">${esc(r.noRit)} <span class="text-gray-500 font-normal">· ${esc(r.noPo)}</span></p>
+            <p class="text-[10px] text-gray-500 truncate">${esc(r.tanggal)} · ${esc(r.farm)} · ${esc(r.status)}</p>
+          </div>
+          <button type="button" onclick="mulaiEditSebelum(${Number(r.id)})" class="bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap"><i class="fas fa-pen mr-1"></i>Edit</button>
+        </div>`).join('');
+    } catch (err) {
+      divList.innerHTML = `<span class="text-red-500 text-xs">${esc(err.message)}</span>`;
+    }
+  }
+
+  async function mulaiEditSebelum(id) {
+    try {
+      const d = await apiFetch('{{ route("lbreport.sebelum.show", ["penerimaan" => "__ID__"]) }}'.replace('__ID__', id));
+      const form = document.getElementById('formSebelum');
+      form.reset();
+      ['tanggal', 'no_po', 'no_rit', 'area', 'farm', 'size', 'jam_kedatangan', 'ekspedisi', 'no_polisi', 'kg_dta', 'ekor_dta']
+        .forEach(nama => { form.elements[nama].value = d[nama] ?? ''; });
+
+      editSebelum = d;
+      const info = document.getElementById('infoEditSebelum');
+      info.innerHTML = `<i class="fas fa-pen mr-1"></i> EDIT MODE: PO <b>${esc(d.no_po)}</b> / <b>${esc(d.no_rit)}</b> / ${esc(d.tanggal)}`;
+      info.classList.remove('hidden');
+      document.getElementById('btnBatalEditSebelum').classList.remove('hidden');
+      document.getElementById('btnSimpanSebelum').innerText = labelTombolSebelum();
+      info.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } catch (err) {
+      alert("Error: " + err.message);
+    }
+  }
+
+  function batalEditSebelum() {
+    editSebelum = null;
+    const form = document.getElementById('formSebelum');
+    form.reset();
+    form.elements['tanggal'].value = tanggalLokal();
+    document.getElementById('infoEditSebelum').classList.add('hidden');
+    document.getElementById('btnBatalEditSebelum').classList.add('hidden');
+    document.getElementById('btnSimpanSebelum').innerText = labelTombolSebelum();
+  }
+
+  // Setelah rit diedit, form di tab lain yang masih memegang data lama dibersihkan
+  function bersihkanDataLama(lama, baru) {
+    const setelahSama = document.getElementById('tanggal_update')?.value === lama.tanggal
+      && document.getElementById('no_rit_update')?.value === lama.no_rit
+      && document.getElementById('no_po_update')?.value === lama.no_po;
+    if (setelahSama) tutupFormSetelah();
+
+    // Pindahkan draft Hanging di perangkat ini ke No Rit / PO yang baru
+    const kunciLama = `HangingDraft_${lama.no_rit}_${lama.no_po}`;
+    const kunciBaru = `HangingDraft_${formatRit(baru.no_rit)}_${baru.no_po.trim().toUpperCase()}`;
+    const draft = localStorage.getItem(kunciLama);
+    if (draft && kunciLama !== kunciBaru) {
+      localStorage.setItem(kunciBaru, draft);
+      localStorage.removeItem(kunciLama);
+    }
+
+    if (typeof resetFormState === 'function' && stateTanggalPenerimaan === lama.tanggal
+        && stateNoRit === lama.no_rit && stateNoPo === lama.no_po) {
+      resetFormState();
+    }
+  }
+
   async function submitSebelum(form) {
     let btn = document.getElementById('btnSimpanSebelum');
     btn.disabled = true; btn.innerText = "PROCESSING...";
 
     const fd = new FormData(form);
     const payload = Object.fromEntries(fd.entries());
+    const lama = editSebelum;
+    const url = lama
+      ? '{{ route("lbreport.sebelum.update", ["penerimaan" => "__ID__"]) }}'.replace('__ID__', lama.id)
+      : '{{ route("lbreport.sebelum.store") }}';
 
     try {
-      const res = await apiFetch('{{ route("lbreport.sebelum.store") }}', { method: 'POST', body: JSON.stringify(payload) });
+      const res = await apiFetch(url, { method: lama ? 'PUT' : 'POST', body: JSON.stringify(payload) });
       alert(res.message);
-      form.reset();
-      document.querySelector('#formSebelum [name="tanggal"]').value = tanggalLokal();
+      if (lama) bersihkanDataLama(lama, payload);
+      batalEditSebelum();
       loadDaftarPO();
+      muatDaftarSebelum();
     } catch (err) {
       alert("Error: " + err.message);
     } finally {
-      btn.disabled = false; btn.innerText = "Simpan Data Awal";
+      btn.disabled = false; btn.innerText = labelTombolSebelum();
     }
   }
   @endif
@@ -498,6 +598,22 @@
   @if ($canSetelah)
   // PO yang dipakai pada daftar rit terakhir yang ditampilkan ("Tampilkan Rit").
   let poDaftarRitAktif = '';
+  let isEditSetelah = false;
+
+  function labelTombolSetelah() {
+    return isEditSetelah ? "Simpan Perubahan" : "Finalisasi Update Rit";
+  }
+
+  function tutupFormSetelah() {
+    const form = document.getElementById('formSetelah');
+    form.reset();
+    form.classList.add('hidden');
+    ['tanggal_update', 'no_rit_update', 'no_po_update'].forEach(id => { document.getElementById(id).value = ''; });
+    document.getElementById('infoPoAktif').classList.add('hidden');
+    document.getElementById('btnLihatDetailHanging').classList.add('hidden');
+    isEditSetelah = false;
+    document.getElementById('btnSimpanSetelah').innerText = labelTombolSetelah();
+  }
 
   function hitungUndersizeKg() {
   let kgNetto = parseFloat(document.getElementById('kg_netto').value) || 0;
@@ -560,13 +676,20 @@
     try {
       const res = await apiFetch(`{{ route('lbreport.ekor-netto-hanging') }}?tanggal=${tanggalCari}&no_rit=${encodeURIComponent(noRit)}&no_po=${encodeURIComponent(noPoCari)}`);
       const noPoFinal = res.noPo || noPoCari;
+      const form = document.getElementById('formSetelah');
+      form.reset(); // buang isian rit sebelumnya
+      isEditSetelah = !!res.timbang;
+      if (res.timbang) {
+        Object.entries(res.timbang).forEach(([nama, nilai]) => { form.elements[nama].value = nilai ?? ''; });
+      }
+      document.getElementById('btnSimpanSetelah').innerText = labelTombolSetelah();
       document.getElementById('tanggal_update').value = tanggalCari;
       document.getElementById('no_rit_update').value = noRit;
       document.getElementById('no_po_update').value = noPoFinal;
       document.getElementById('ekor_netto').value = res.ekorNetto;
 
       const infoPo = document.getElementById('infoPoAktif');
-      infoPo.innerHTML = `<i class="fas fa-info-circle mr-1"></i> Mengisi data untuk PO <b>${esc(noPoFinal || '-')}</b> / <b>${esc(noRit)}</b> / ${esc(tanggalCari)}`;
+      infoPo.innerHTML = `<i class="fas fa-info-circle mr-1"></i> ${isEditSetelah ? 'EDIT MODE: Mengubah' : 'Mengisi'} data untuk PO <b>${esc(noPoFinal || '-')}</b> / <b>${esc(noRit)}</b> / ${esc(tanggalCari)}`;
       infoPo.classList.remove('hidden');
 
       document.getElementById('formSetelah').classList.remove('hidden');
@@ -667,16 +790,12 @@
     try {
       const res = await apiFetch('{{ route("lbreport.setelah.store") }}', { method: 'POST', body: JSON.stringify(payload) });
       alert(res.message);
-      form.reset();
-      document.getElementById('formSetelah').classList.add('hidden');
-      const infoPo = document.getElementById('infoPoAktif');
-      if (infoPo) infoPo.classList.add('hidden');
-      const btnDetail = document.getElementById('btnLihatDetailHanging');
-      if (btnDetail) btnDetail.classList.add('hidden');
+      tutupFormSetelah();
+      if (typeof muatDaftarSebelum === 'function') muatDaftarSebelum();
     } catch (err) {
       alert("Error: " + err.message);
     } finally {
-      btn.disabled = false; btn.innerText = "Finalisasi Update Rit";
+      btn.disabled = false; btn.innerText = labelTombolSetelah();
     }
   }
   @endif
@@ -963,6 +1082,7 @@ function getJamSekarang() {
       const res = await apiFetch('{{ route("lbreport.hanging.store") }}', { method: 'POST', body: JSON.stringify(payload) });
       alert(res.message || "Data berhasil disimpan!");
       localStorage.removeItem(kunciDraft(noRitInput.toUpperCase()));
+      if (typeof tutupFormSetelah === 'function') tutupFormSetelah();
       resetFormState();
     } catch (err) {
       alert("Gagal menyimpan: " + err.message);

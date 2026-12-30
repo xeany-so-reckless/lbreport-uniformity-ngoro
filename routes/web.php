@@ -35,6 +35,8 @@ Route::prefix('report-lb')->name('lbreport.')->group(function () {
         Route::get('/workspace', [LbReportController::class, 'workspace'])->name('workspace');
 
         Route::post('/sebelum', [LbReportController::class, 'storeSebelum'])->name('sebelum.store');
+        Route::get('/sebelum/{penerimaan}', [LbReportController::class, 'showSebelum'])->whereNumber('penerimaan')->name('sebelum.show');
+        Route::put('/sebelum/{penerimaan}', [LbReportController::class, 'updateSebelum'])->whereNumber('penerimaan')->name('sebelum.update');
         Route::post('/setelah', [LbReportController::class, 'storeSetelah'])->name('setelah.store');
         Route::post('/hanging', [LbReportController::class, 'storeHanging'])->name('hanging.store');
 
