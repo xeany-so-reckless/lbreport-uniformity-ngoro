@@ -264,6 +264,12 @@ class LbReportController extends Controller
             }
         }
 
+                if ($penerimaan->status !== 'Proses Bongkar' && $data['kg_dta'] > 0 && $penerimaan->kg_netto > $data['kg_dta'] * 2) {
+            return response()->json([
+                'message' => "Kg Netto ({$penerimaan->kg_netto}) jauh lebih besar dari Kg DTA. Betulkan dulu di Setelah Bongkar.",
+            ], 422);
+        }
+
         DB::transaction(function () use ($penerimaan, $data, $kunciBerubah, $hangingLama, $uniformityLama) {
             $penerimaan->fill($data);
 
@@ -390,6 +396,10 @@ class LbReportController extends Controller
 
         if (! $p) {
             return response()->json(['message' => 'Data rit TIDAK DITEMUKAN.'], 404);
+        }
+
+                if ($p->kg_dta > 0 && $data['kg_netto'] > $p->kg_dta * 2) {
+            return response()->json(['message' => "Kg Netto tidak wajar (DTA {$p->kg_dta} Kg). Cek lagi angkanya."], 422);
         }
 
         $abw = $data['ekor_netto'] > 0 ? $data['kg_netto'] / $data['ekor_netto'] : 0;
